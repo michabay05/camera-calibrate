@@ -1,0 +1,22 @@
+# Board config (everything that is not colors)
+# path: ~/.config/board_config.yaml
+servos:
+    horizontal:
+        index: 1
+        center_pulse: 1700
+    vertical:
+        index: 0
+        center_pulse: 1500
+
+
+# Color threshold (mask values)
+# path: ~/.config/color_thresholds.yaml
+red:
+    max:
+    - 255
+    - 255
+    - 205
+    min:
+    - 40
+    - 160
+    - 130
