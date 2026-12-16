@@ -26,12 +26,13 @@ TODO:
     [ ] Adjust order of tabs to be: [Masks, Focus]
         [ ] Set default active tab to 'Masks'
     [ ] Adjust export to match pre-defined schema
-    [ ] Make camera focus ephemeral
     [ ] Move servo config from focus to masks
+        - to make camera focus ephemeral
     [ ] Add individual save button for
         - [ ] color threshold
         - [ ] servo config
     [ ] Set ctrl+s to 'save all' (instead of just 'save config')
+    [x] Write up lab config values
     [ ] Add (add mask) button
 """
 
@@ -40,28 +41,34 @@ DEFAULT_SAVE_DIR = "."
 
 class ScrollableInput(Input):
     def __init__(self, value: float = 0.0, range_min: float = 0.0, range_max: float = 1.0,
-        placeholder="num", type="number", id=None,
-        validators=[Number(minimum=0.0, maximum=1.0)], **kwargs):
+        placeholder="num", type="number", id=None, int_cast=False,
+        on_change_callback: Callable[[float, float], None] | None = None, **kwargs):
         super().__init__(
-            value=f"{value:.2f}",
+            value= f"{value:.2f}" if not int_cast else f"{int(value)}",
             placeholder=placeholder,
             type=type,
             id=id,
-            validators=validators,
+            validators=[Number(minimum=range_min, maximum=range_max)],
             **kwargs
         )
 
         self.range_min = min(range_min, range_max)
         self.range_max = max(range_min, range_max)
         self.delta = 0.01 * (self.range_max - self.range_min)
+        self.on_change_callback = on_change_callback
+        self.int_cast = int_cast
 
     def on_mouse_scroll_up(self):
         new_val = min(self.range_max, float(self.value) + self.delta)
-        self.value = f"{new_val:.2f}"
+        if self.on_change_callback is not None:
+            self.on_change_callback(new_val)
+        self.value = f"{new_val:.2f}" if not self.int_cast else f"{int(new_val)}"
 
     def on_mouse_scroll_down(self):
         new_val = max(self.range_min, float(self.value) - self.delta)
-        self.value = f"{new_val:.2f}"
+        if self.on_change_callback is not None:
+            self.on_change_callback(new_val)
+        self.value = f"{new_val:.2f}" if not self.int_cast else f"{int(new_val)}"
 
 
 class CameraFocus(Widget):
@@ -261,6 +268,14 @@ class CameraFocus(Widget):
         self.config["servo2"] = new_servo2
 
 
+Pair = tuple[int, int]
+Triple = tuple[int, int, int]
+def make_range(l: Pair, a: Pair, b: Pair) -> dict[str, Triple]:
+    return {
+        "min": (l[0], a[0], b[0]),
+        "max": (l[1], a[1], b[1]),
+    }
+
 class MaskConfig(Widget):
     DEFAULT_CSS = """
     MaskConfig {
@@ -279,41 +294,57 @@ class MaskConfig(Widget):
         }
     }
     """
-    
-    def __init__(self):
-        super().__init__()
+
+    values: reactive[list[int]] = reactive([0]*6)
+
+    def __init__(self, initial_values: list[Pair], **kwargs) -> None:
+        super().__init__(**kwargs)
+        assert len(initial_values) == 3
+        self.values = [el for p in initial_values for el in p]
+        assert len(self.values) == 6
+
+    def change_callback(self, new_val, index):
+        self.values[index] = new_val
+
+    def values_in_minmax_triples(self):
+        mins, maxs = [], []
+        for i, v in enumerate(self.values):
+            if i % 2 == 0:
+                mins.append(int(v))
+            else:
+                maxs.append(int(v))
+        return tuple([mins, maxs])
 
     def compose(self):
         # TODO(mabay): Implement an Input validator that ensures $min < max$
 
+        def make_input(index) -> ScrollableInput:
+            return ScrollableInput(value=self.values[index], classes="in_range",
+                range_min=0, range_max=255, int_cast=True,
+                on_change_callback=lambda new_val: self.change_callback(new_val, index))
+
+        self.scrollable_inputs = [make_input(i) for i in range(6)]
         yield VerticalGroup(
             HorizontalGroup(
                 Static("L"),
-                ScrollableInput(value=0, placeholder="min_l", classes="in_range"),
-                ScrollableInput(value=0, placeholder="max_l", classes="in_range"),
+                self.scrollable_inputs[0],
+                self.scrollable_inputs[1],
                 classes="range_group"
             ),
             HorizontalGroup(
                 Label("A"),
-                ScrollableInput(value=0, placeholder="min_a", classes="in_range"),
-                ScrollableInput(value=0, placeholder="max_a", classes="in_range"),
+                self.scrollable_inputs[2],
+                self.scrollable_inputs[3],
                 classes="range_group"
             ),
             HorizontalGroup(
                 Label("B"),
-                ScrollableInput(value=0, placeholder="min_b", classes="in_range"),
-                ScrollableInput(value=0, placeholder="max_b", classes="in_range"),
+                self.scrollable_inputs[4],
+                self.scrollable_inputs[5],
                 classes="range_group"
             ),
         )
 
-
-Triple = tuple[int, int, int]
-def make_range(l: tuple[int, int], a: tuple[int, int], b: tuple[int, int]) -> dict[str, Triple]:
-    return {
-        "min": (l[0], a[0], b[0]),
-        "max": (l[1], a[1], b[1]),
-    }
 
 class CameraMask(Widget):
     PREVIEW_HEIGHT = 150
@@ -338,22 +369,40 @@ class CameraMask(Widget):
             }
             MaskConfig { width: 1fr; }
         }
+        #servo-section {
+            margin: 1 0;
+
+            .servo-label {
+                height: 100%;
+                content-align-vertical: middle;
+                width: auto;
+                margin: 0 1;
+            }
+
+            .servo-input {
+                width: 1fr;
+            }
+        }
     }
     """
 
-    lab_data: reactive[dict[str, dict[str, Triple]]] = reactive({
-        "red":   make_range((0, 255), (  0, 127), (  0, 255)),
-        "green": make_range((0, 255), (  0, 255), (125, 255)),
-    })
+    servo1: reactive[int] = reactive(0.1)
+    servo2: reactive[int] = reactive(0.1)
 
     def __init__(self, update_cam: Callable[[int], None], **kwargs):
         super().__init__(**kwargs)
         self.update_cam = update_cam
         self.orig_img = Image(id="orig-frame")
         self.masked_img = Image(id="masked-frame")
+        self.lab_data = {
+            "red":   make_range((0, 255), (  0, 127), (  0, 255)),
+            "green": make_range((0, 255), (  0, 255), (125, 255)),
+        }
+        self.count = 0
 
     def compose(self):
         mask_options = [(m, i) for (i, m) in enumerate(self.lab_data.keys())]
+        self.mask_config = MaskConfig([(0, 255), (0, 127), (0, 255)])
         self.mask_select = Select(mask_options, allow_blank=False)
         yield Container(
             HorizontalGroup(
@@ -362,8 +411,28 @@ class CameraMask(Widget):
             ),
             HorizontalGroup(
                 self.mask_select,
-                MaskConfig(),
+                self.mask_config,
                 id="mask_settings"
+            ),
+            Rule(line_style="dashed"),
+            HorizontalGroup(
+                HorizontalGroup(
+                    Label("Servo 1", classes="servo-label"),
+                    ScrollableInput(
+                        value=self.servo1,
+                        placeholder="servo1",
+                        classes="servo-input"
+                    )
+                ),
+                HorizontalGroup(
+                    Label("Servo 2", classes="servo-label"),
+                    ScrollableInput(
+                        value=self.servo2,
+                        placeholder="servo2",
+                        classes="servo-input"
+                    )
+                ),
+                id="servo-section"
             ),
             id="container"
         )
@@ -380,33 +449,26 @@ class CameraMask(Widget):
         self.notify(f"Masking info saved to {self.cfg_path}", title="Mask config")
 
     def frame_update(self, frame):
+        # Update lab_data
+        target_color = self.mask_select.name
+        self.lab_data[target_color] = threshold = self.mask_config.values_in_minmax_triples()
+        
         fh, _ = frame.shape[:2]
         preview_size = (int(self.PREVIEW_ASPECT_RATIO*fh), fh)
         resized_frame = cv2.resize(frame, preview_size, interpolation=cv2.INTER_NEAREST)
         resized_clean = resized_frame.copy()
 
         resized_clean = cv2.GaussianBlur(resized_clean, (3, 3), 3)
+
         # Convert to LAB space
         resized_clean = cv2.cvtColor(resized_clean, cv2.COLOR_BGR2LAB)
 
-        # extract the LAB threshold
-        target_color = "red"
-        threshold = (tuple(self.lab_data[target_color][key]) for key in ['min', 'max'])
-        # run contour detection
-        detection_image = self.black_white_detection( resized_clean, tuple(threshold))
+        # run "black-white" detection
+        detection_image = cv2.inRange(resized_clean, *[tuple(li) for li in threshold])
         self.orig_img.image = PILImage.fromarray(
             cv2.cvtColor(resized_frame, cv2.COLOR_BGR2RGB))
         self.masked_img.image = PILImage.fromarray(
-            cv2.cvtColor(detection_image, cv2.COLOR_BGR2RGB))
-
-    @staticmethod
-    def black_white_detection(
-        frame,
-        threshold: tuple[tuple[int, int, int], tuple[int, int, int]],
-    ):
-        # cast to tuple to make cv2 happy
-        threshold = [tuple(li) for li in threshold]
-        return cv2.inRange(frame, *threshold)
+            cv2.cvtColor(detection_image, cv2.COLOR_GRAY2BGR))
 
 
 class Calibration(App):
@@ -425,7 +487,7 @@ class Calibration(App):
         self.camera_mask.export_config(DEFAULT_SAVE_DIR)
 
     def on_mount(self):
-        self.tc.active = "mask-tab"
+        # self.tc.active = "mask-tab"
         self.set_interval(1/30, self.tick)
 
     def on_unmount(self):
@@ -439,8 +501,8 @@ class Calibration(App):
         # TODO(mabay): Find a better way to ensure that only one of these updates
         # function is triggered.
         match self.tc.active:
-            case "focus-tab": self.camera_focus.frame_update(frame)
             case "mask-tab" : self.camera_mask.frame_update(frame)
+            case "focus-tab": self.camera_focus.frame_update(frame)
 
     def update_camera(self, cam_index: int) -> None:
         self.cam.release()
@@ -454,10 +516,10 @@ class Calibration(App):
         yield Header()
         self.tc = TabbedContent(id="tabs-container")
         with self.tc:
-            with TabPane("Focus", id="focus-tab"):
-                yield self.camera_focus
             with TabPane("Masks", id="mask-tab"):
                 yield self.camera_mask
+            with TabPane("Focus", id="focus-tab"):
+                yield self.camera_focus
 
         yield Footer()
 
